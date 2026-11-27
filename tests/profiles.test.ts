@@ -217,6 +217,64 @@ describe("the gh profile, not selected", () => {
   });
 });
 
+// Where api.github.com redirects a log or an artifact download to. Reaching the
+// host is the claim; what it answers an unsigned request with is not.
+describe("the gh profile and workflow run logs and artifacts", () => {
+  let sandbox: SandboxResult;
+
+  before(() => {
+    sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      env: { ...token, CSB_PROFILES: "gh" },
+      script: [
+        `p reach_receiver 'curl -sS -o /dev/null --max-time 15 https://results-receiver.actions.githubusercontent.com'`,
+        `p reach_storage  'curl -sS -o /dev/null --max-time 15 https://productionresultssa0.blob.core.windows.net'`,
+        // The same service under a name that is not one of GitHub's accounts,
+        // which is what enumerating them is for.
+        `p reach_azure    'curl -sS -o /dev/null --max-time 15 https://example.blob.core.windows.net'`,
+        // The rest of the Actions domain: the OIDC issuer.
+        `p reach_issuer   'curl -sS -o /dev/null --max-time 15 https://token.actions.githubusercontent.com'`,
+      ].join("\n"),
+    });
+  });
+
+  it("the sandbox ran and reported", () => {
+    assert.equal(sandbox.status, 0);
+  });
+
+  it("the run log host is reachable", () => {
+    assert.equal(sandbox.probe("reach_receiver"), "allowed");
+  });
+
+  it("one of GitHub's storage accounts is reachable", () => {
+    assert.equal(sandbox.probe("reach_storage"), "allowed");
+  });
+
+  it("another Azure storage account is not", () => {
+    assert.equal(sandbox.probe("reach_azure"), "denied");
+  });
+
+  it("the rest of actions.githubusercontent.com is not", () => {
+    assert.equal(sandbox.probe("reach_issuer"), "denied");
+  });
+});
+
+describe("workflow run logs and artifacts, without the gh profile", () => {
+  it("neither host is reachable", () => {
+    const sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      script: [
+        `p reach_receiver 'curl -sS -o /dev/null --max-time 15 https://results-receiver.actions.githubusercontent.com'`,
+        `p reach_storage  'curl -sS -o /dev/null --max-time 15 https://productionresultssa0.blob.core.windows.net'`,
+      ].join("\n"),
+    });
+    assert.equal(sandbox.probe("reach_receiver"), "denied");
+    assert.equal(sandbox.probe("reach_storage"), "denied");
+  });
+});
+
 // An identity on the command line, so the probes do not depend on whatever this
 // machine's ~/.gitconfig happens to say.
 const gitIdentity =

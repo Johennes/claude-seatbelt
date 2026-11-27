@@ -33,12 +33,169 @@
     "requiredEnv": []
   },
   "gh": {
-    "description": "The GitHub CLI, against the REST and GraphQL API only.",
+    "description": "The GitHub CLI, against the REST and GraphQL API, and workflow run logs and artifacts.",
     "extraDomains": [
       // REST and GraphQL both.
-      "api.github.com"
+      "api.github.com",
       // Note that github.com is absent because the OAuth device flow lives
       // at https://github.com/login/device/code.
+      //
+      // Workflow run logs and artifacts, which api.github.com does not serve
+      // itself: it answers the request with a 302 to a signed, short-lived URL
+      // on one of the hosts below, and gh follows it.
+      //
+      // Where the zip of a whole run's logs comes from: `gh run view --log`,
+      // GET /repos/:owner/:repo/actions/runs/:id/logs. This one name rather than
+      // .actions.githubusercontent.com, which also holds the OIDC token issuer
+      // and the runner-facing services.
+      "results-receiver.actions.githubusercontent.com",
+      // Where a single job's log and every artifact come from: GET
+      // .../actions/jobs/:id/logs and .../actions/artifacts/:id/zip. GitHub's
+      // own storage accounts, exactly as `gh api meta --jq .domains.actions`
+      // lists them — refresh from there when a download is refused on a number
+      // that is not here. Enumerated because the alternative,
+      // .blob.core.windows.net, is every Azure storage account there is,
+      // including one made a minute ago to receive whatever is sent to it.
+      "productionresultssa0.blob.core.windows.net",
+      "productionresultssa1.blob.core.windows.net",
+      "productionresultssa2.blob.core.windows.net",
+      "productionresultssa3.blob.core.windows.net",
+      "productionresultssa4.blob.core.windows.net",
+      "productionresultssa5.blob.core.windows.net",
+      "productionresultssa6.blob.core.windows.net",
+      "productionresultssa7.blob.core.windows.net",
+      "productionresultssa8.blob.core.windows.net",
+      "productionresultssa9.blob.core.windows.net",
+      "productionresultssa10.blob.core.windows.net",
+      "productionresultssa11.blob.core.windows.net",
+      "productionresultssa12.blob.core.windows.net",
+      "productionresultssa13.blob.core.windows.net",
+      "productionresultssa14.blob.core.windows.net",
+      "productionresultssa15.blob.core.windows.net",
+      "productionresultssa16.blob.core.windows.net",
+      "productionresultssa17.blob.core.windows.net",
+      "productionresultssa18.blob.core.windows.net",
+      "productionresultssa19.blob.core.windows.net",
+      "productionresultssa30.blob.core.windows.net",
+      "productionresultssa31.blob.core.windows.net",
+      "productionresultssa32.blob.core.windows.net",
+      "productionresultssa33.blob.core.windows.net",
+      "productionresultssa34.blob.core.windows.net",
+      "productionresultssa35.blob.core.windows.net",
+      "productionresultssa36.blob.core.windows.net",
+      "productionresultssa37.blob.core.windows.net",
+      "productionresultssa38.blob.core.windows.net",
+      "productionresultssa39.blob.core.windows.net",
+      "productionresultssa40.blob.core.windows.net",
+      "productionresultssa41.blob.core.windows.net",
+      "productionresultssa42.blob.core.windows.net",
+      "productionresultssa43.blob.core.windows.net",
+      "productionresultssa44.blob.core.windows.net",
+      "productionresultssa45.blob.core.windows.net",
+      "productionresultssa46.blob.core.windows.net",
+      "productionresultssa47.blob.core.windows.net",
+      "productionresultssa48.blob.core.windows.net",
+      "productionresultssa49.blob.core.windows.net",
+      "productionresultssa100.blob.core.windows.net",
+      "productionresultssa101.blob.core.windows.net",
+      "productionresultssa102.blob.core.windows.net",
+      "productionresultssa103.blob.core.windows.net",
+      "productionresultssa104.blob.core.windows.net",
+      "productionresultssa105.blob.core.windows.net",
+      "productionresultssa106.blob.core.windows.net",
+      "productionresultssa107.blob.core.windows.net",
+      "productionresultssa108.blob.core.windows.net",
+      "productionresultssa109.blob.core.windows.net",
+      "productionresultssa110.blob.core.windows.net",
+      "productionresultssa111.blob.core.windows.net",
+      "productionresultssa112.blob.core.windows.net",
+      "productionresultssa113.blob.core.windows.net",
+      "productionresultssa114.blob.core.windows.net",
+      "productionresultssa115.blob.core.windows.net",
+      "productionresultssa116.blob.core.windows.net",
+      "productionresultssa117.blob.core.windows.net",
+      "productionresultssa118.blob.core.windows.net",
+      "productionresultssa119.blob.core.windows.net",
+      "productionresultssa120.blob.core.windows.net",
+      "productionresultssa121.blob.core.windows.net",
+      "productionresultssa122.blob.core.windows.net",
+      "productionresultssa123.blob.core.windows.net",
+      "productionresultssa124.blob.core.windows.net",
+      "productionresultssa125.blob.core.windows.net",
+      "productionresultssa126.blob.core.windows.net",
+      "productionresultssa127.blob.core.windows.net",
+      "productionresultssa128.blob.core.windows.net",
+      "productionresultssa129.blob.core.windows.net",
+      "productionresultssa130.blob.core.windows.net",
+      "productionresultssa131.blob.core.windows.net",
+      "productionresultssa132.blob.core.windows.net",
+      "productionresultssa133.blob.core.windows.net",
+      "productionresultssa134.blob.core.windows.net",
+      "productionresultssa135.blob.core.windows.net",
+      "productionresultssa136.blob.core.windows.net",
+      "productionresultssa137.blob.core.windows.net",
+      "productionresultssa138.blob.core.windows.net",
+      "productionresultssa139.blob.core.windows.net",
+      "productionresultssa140.blob.core.windows.net",
+      "productionresultssa141.blob.core.windows.net",
+      "productionresultssa142.blob.core.windows.net",
+      "productionresultssa143.blob.core.windows.net",
+      "productionresultssa144.blob.core.windows.net",
+      "productionresultssa145.blob.core.windows.net",
+      "productionresultssa146.blob.core.windows.net",
+      "productionresultssa147.blob.core.windows.net",
+      "productionresultssa148.blob.core.windows.net",
+      "productionresultssa149.blob.core.windows.net",
+      "productionresultssa150.blob.core.windows.net",
+      "productionresultssa151.blob.core.windows.net",
+      "productionresultssa152.blob.core.windows.net",
+      "productionresultssa153.blob.core.windows.net",
+      "productionresultssa154.blob.core.windows.net",
+      "productionresultssa155.blob.core.windows.net",
+      "productionresultssa156.blob.core.windows.net",
+      "productionresultssa157.blob.core.windows.net",
+      "productionresultssa158.blob.core.windows.net",
+      "productionresultssa159.blob.core.windows.net",
+      "productionresultssa160.blob.core.windows.net",
+      "productionresultssa161.blob.core.windows.net",
+      "productionresultssa162.blob.core.windows.net",
+      "productionresultssa163.blob.core.windows.net",
+      "productionresultssa164.blob.core.windows.net",
+      "productionresultssa165.blob.core.windows.net",
+      "productionresultssa166.blob.core.windows.net",
+      "productionresultssa167.blob.core.windows.net",
+      "productionresultssa168.blob.core.windows.net",
+      "productionresultssa169.blob.core.windows.net",
+      "productionresultssa170.blob.core.windows.net",
+      "productionresultssa171.blob.core.windows.net",
+      "productionresultssa172.blob.core.windows.net",
+      "productionresultssa173.blob.core.windows.net",
+      "productionresultssa174.blob.core.windows.net",
+      "productionresultssa175.blob.core.windows.net",
+      "productionresultssa176.blob.core.windows.net",
+      "productionresultssa177.blob.core.windows.net",
+      "productionresultssa178.blob.core.windows.net",
+      "productionresultssa179.blob.core.windows.net",
+      "productionresultssa180.blob.core.windows.net",
+      "productionresultssa181.blob.core.windows.net",
+      "productionresultssa182.blob.core.windows.net",
+      "productionresultssa183.blob.core.windows.net",
+      "productionresultssa184.blob.core.windows.net",
+      "productionresultssa185.blob.core.windows.net",
+      "productionresultssa186.blob.core.windows.net",
+      "productionresultssa187.blob.core.windows.net",
+      "productionresultssa188.blob.core.windows.net",
+      "productionresultssa189.blob.core.windows.net",
+      "productionresultssa190.blob.core.windows.net",
+      "productionresultssa191.blob.core.windows.net",
+      "productionresultssa192.blob.core.windows.net",
+      "productionresultssa193.blob.core.windows.net",
+      "productionresultssa194.blob.core.windows.net",
+      "productionresultssa195.blob.core.windows.net",
+      "productionresultssa196.blob.core.windows.net",
+      "productionresultssa197.blob.core.windows.net",
+      "productionresultssa198.blob.core.windows.net",
+      "productionresultssa199.blob.core.windows.net"
     ],
     "extraRead": [
       // config.yml and hosts.yml, which gh refuses to start without.
@@ -264,6 +421,84 @@
       ".."
     ],
     "extraExec": [],
+    "allowMachLookup": [],
+    "requiredEnv": []
+  },
+  "poetry": {
+    "description": "Poetry and the virtualenvs it made — `poetry run pytest`, `poetry run trial`. Select it beside 'python'.",
+    "extraDomains": [],
+    "extraRead": [
+      // pipx, which is how `pipx install poetry` puts it on PATH: a venv per
+      // application under venvs/, and ~/.local/bin/poetry a symlink into it.
+      "~/.local/pipx",
+      // Poetry's config directory on macOS: config.toml, which says where the
+      // virtualenvs are, and auth.toml beside it. The official installer's own
+      // venv is in here too, under venv/.
+      "~/Library/Application Support/pypoetry",
+      // Poetry's cache directory on macOS. virtualenvs/ holds one environment
+      // per project, named <project>-<hash>-py<version>, with every dependency
+      // in its site-packages — which is what a test run imports.
+      "~/Library/Caches/pypoetry"
+    ],
+    "extraWrite": [],
+    "extraExec": [
+      // Poetry itself, in each place an installer puts it. An entry point is a
+      // script whose shebang names the python beside it, so both are execs.
+      "~/.local/pipx/venvs/poetry/bin/**",
+      "~/Library/Application Support/pypoetry/venv/bin/**",
+      "/opt/homebrew/Cellar/poetry/**",
+      "/usr/local/Cellar/poetry/**",
+      // What `poetry run` starts: the entry points in the project's
+      // environment — pytest, trial, mypy, ruff — and the python beside them,
+      // a symlink to the interpreter the 'python' profile allows. Not writable
+      // from inside the sandbox, so this is a grant over what `poetry install`
+      // put there outside it and nothing Claude wrote.
+      "~/Library/Caches/pypoetry/virtualenvs/**"
+    ],
+    "allowMachLookup": [],
+    "requiredEnv": []
+  },
+  "python": {
+    "description": "Python interpreters — Homebrew's, the developer tools', pyenv's. Select 'poetry' beside it for a project's environment.",
+    "extraDomains": [],
+    "extraRead": [
+      // pyenv. One tree per installed version under versions/, and the shims
+      // that dispatch to them.
+      "~/.pyenv"
+    ],
+    "extraWrite": [],
+    "extraExec": [
+      // python is an interpreter, so this grant is not a list of what may run:
+      // it is the decision that Python may run at all, with the filesystem and
+      // the domain allowlist as the boundary that remains.
+      //
+      // Homebrew's. The Cellar rather than /opt/homebrew/bin, and the whole
+      // keg rather than its bin/: bin/python3 is a symlink into the framework,
+      // and the binary there is a launcher that re-execs
+      // Resources/Python.app/Contents/MacOS/Python — two execs, both checked
+      // against the path the kernel resolved. A venv's bin/python is one more
+      // symlink onto the same chain.
+      "/opt/homebrew/Cellar/python@*/**",
+      "/usr/local/Cellar/python@*/**",
+      // The developer tools' python3. /usr/bin/python3 is an xcselect shim, as
+      // /usr/bin/git is, and what it re-execs is in turn a launcher for the
+      // Python.app inside the framework.
+      "/usr/bin/python3",
+      "/Library/Developer/CommandLineTools/usr/bin/python3",
+      "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/**",
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/python3",
+      "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/**",
+      // pyenv's shims are bash scripts that exec `pyenv exec`, itself a script
+      // in Homebrew's Cellar or under ~/.pyenv, which execs the version's own
+      // binary.
+      "~/.pyenv/**",
+      "/opt/homebrew/Cellar/pyenv/**",
+      "/usr/local/Cellar/pyenv/**",
+      // `#!/usr/bin/env python3`, which is how most scripts name it.
+      "/usr/bin/env",
+      // subprocess with shell=True, and os.system.
+      "/bin/sh"
+    ],
     "allowMachLookup": [],
     "requiredEnv": []
   },

@@ -1,4 +1,4 @@
-// What the gh and node profiles add on a machine that has the tool they are for.
+// What the gh, node, python and poetry profiles add on a machine that has the tool they are for.
 //
 // Integration rather than unit: a CI runner has no ~/.config/gh, and its pnpm
 // lives in ~/setup-pnpm, which is no version manager's root and so nothing the
@@ -28,6 +28,12 @@ const token = { GH_TOKEN: "test-token" };
 const ghConfigDir = inHome(".config", "gh");
 const corepackCache = inHome(".cache", "node");
 const workspace = makeDir("integration-profiles-ws");
+
+// Homebrew's python3 and a pipx-installed Poetry, which is one of the layouts
+// the python and poetry profiles are written for.
+const brewPython = "/opt/homebrew/bin/python3";
+const pipxPoetry = inHome(".local", "pipx", "venvs", "poetry", "bin", "poetry");
+const poetryCache = inHome("Library", "Caches", "pypoetry");
 
 describe("the gh profile and ~/.config/gh", { skip: skipUnlessPresent(ghConfigDir) }, () => {
   // extraRead opens a path to read, not to write, exactly as CSB_EXTRA_READ does.
@@ -134,5 +140,72 @@ describe("the node profile", { skip: skipUnlessProfileReachesPnpm() }, () => {
 
   it("the formatter can rewrite a file in the workspace", () => {
     assert.equal(sandbox.probe("oxfmt_writes"), "allowed");
+  });
+});
+
+describe("the python profile", { skip: skipUnlessPresent(brewPython) }, () => {
+  // Three execs: the symlink in bin/, the launcher in the framework, and the
+  // Python.app that launcher re-execs.
+  it("Homebrew's python3 runs with the profile", () => {
+    const sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      env: { CSB_PROFILES: "python" },
+      script: `p python_runs '${brewPython} -c "import sys"'`,
+    });
+    assert.equal(sandbox.probe("python_runs"), "allowed");
+  });
+
+  it("and does not without it", () => {
+    const sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      script: `p python_runs '${brewPython} -c "import sys"'`,
+    });
+    assert.equal(sandbox.probe("python_runs"), "denied");
+  });
+});
+
+describe("the poetry profile", { skip: skipUnlessPresent(brewPython, pipxPoetry) }, () => {
+  let sandbox: SandboxResult;
+
+  before(() => {
+    sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      env: { CSB_PROFILES: "python poetry" },
+      script: [
+        `p poetry_runs  '"${pipxPoetry}" --version'`,
+        `p read_cache   'ls "${poetryCache}"'`,
+        `p write_cache  'touch "${poetryCache}/injected"'`,
+      ].join("\n"),
+    });
+  });
+
+  it("the sandbox ran and reported", () => {
+    assert.equal(sandbox.status, 0);
+  });
+
+  it("poetry runs", () => {
+    assert.equal(sandbox.probe("poetry_runs"), "allowed");
+  });
+
+  it("its cache is readable", { skip: skipUnlessPresent(poetryCache) }, () => {
+    assert.equal(sandbox.probe("read_cache"), "allowed");
+  });
+
+  // Which is what makes the virtualenvs in it safe to execute from.
+  it("its cache is not writable", { skip: skipUnlessPresent(poetryCache) }, () => {
+    assert.equal(sandbox.probe("write_cache"), "denied");
+  });
+
+  it("poetry does not run on the python profile alone", () => {
+    const without = sandboxProbe({
+      extraDomains: "",
+      cwd: workspace,
+      env: { CSB_PROFILES: "python" },
+      script: `p poetry_runs '"${pipxPoetry}" --version'`,
+    });
+    assert.equal(without.probe("poetry_runs"), "denied");
   });
 });

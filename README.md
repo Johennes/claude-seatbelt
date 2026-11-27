@@ -373,13 +373,15 @@ The shipped ones:
 | [unix](#unix) | The everyday command line toolbox. Start here. |
 | [clipboard](#clipboard) | Copying out of the TUI. |
 | [curl](#curl) | `curl`, against the allow-listed domains. |
-| [gh](#gh) | The GitHub CLI, against the API. |
+| [gh](#gh) | The GitHub CLI, against the API, with run logs and artifacts. |
 | [git](#git) | Running git at all. |
 | [git-writable](#git-writable) | Letting git write to `.git`. |
 | [node](#node) | Node toolchains installed under `$HOME`. |
 | [node-modules-exec](#node-modules-exec) | The workspace's own installed tools. |
 | [node-modules-writable](#node-modules-writable) | Tools that transpile into `node_modules`. |
 | [parent-writable](#parent-writable) | The workspace's parent folder, read and write. |
+| [poetry](#poetry) | Poetry, and the virtualenvs it made. |
+| [python](#python) | Python interpreters. |
 | [rust](#rust) | A rustup toolchain under `$HOME`, and the linker. |
 | [rust-exec](#rust-exec) | Running what cargo built. |
 | [workspace-exec](#workspace-exec) | Anything in the workspace. |
@@ -448,7 +450,8 @@ is worth selecting on purpose.
 
 ### gh
 
-Makes the GitHub CLI work against the REST and GraphQL API.
+Makes the GitHub CLI work against the REST and GraphQL API, and lets it fetch
+workflow run logs and artifacts.
 
     export GH_TOKEN=$(gh auth token)      # outside the sandbox
     CSB_PROFILES="gh" claude-seatbelt
@@ -457,7 +460,9 @@ Makes the GitHub CLI work against the REST and GraphQL API.
 token has to come in through `GH_TOKEN`. It is readable inside the sandbox — `gh
 auth token`, `env`, anything Claude can run — so hand over as little as it can
 do damage with: a **fine-grained personal access token**, scoped to the
-repositories you want reachable, with `Contents: Read-only`.
+repositories you want reachable, with `Contents: Read-only` — and `Actions:
+Read-only` beside it if run logs and artifacts of a private repository are
+wanted, or the API answers `403` before any redirect.
 
 This is especially important when this profile is combined with [git-writable](#git-writable).
 Pushing is denied by the domain allowlist, but `api.github.com` stays open, and
@@ -472,10 +477,31 @@ What the profile opens:
 | | |
 | --- | --- |
 | `api.github.com` | REST and GraphQL. **Not** `github.com`, so the OAuth device flow (`github.com/login/device/code`) has nowhere to go and a *new* token cannot be minted inside the sandbox. `open` is blocked too, so no browser flow either. |
+| `results-receiver.actions.githubusercontent.com` | The zip of a whole run's logs: `gh run view --log`, `--log-failed`, and `GET /repos/:owner/:repo/actions/runs/:id/logs`. That one name, not `.actions.githubusercontent.com`, which also holds the OIDC token issuer and the services runners talk to. |
+| `productionresultssa<N>.blob.core.windows.net` | A single job's log and every artifact: `gh run download`, `GET …/actions/jobs/:id/logs` and `GET …/actions/artifacts/:id/zip`. GitHub's own storage accounts, 140 of them, as `gh api meta --jq .domains.actions` lists them. |
 | `~/.config/gh` | `config.yml` and `hosts.yml`, which `gh` refuses to start without. Neither holds the token. |
 | `/opt/homebrew/bin/gh`, `/usr/local/bin/gh` | Permission to run it, on both Homebrew prefixes. `gh pr checkout` and friends shell out to git, so select [git](#git) beside this one for those. |
 | `GH_TOKEN` | Required. The run is refused if it is unset or empty. |
 | `com.apple.trustd.agent` | `gh` is a Go binary, and Go on macOS verifies TLS through the Security framework rather than a CA bundle, so without this every request fails with `x509: OSStatus -26276`. srt warns that trustd is an exfiltration path in its own right — one that does not go through the proxy, and so is not bounded by the domain allowlist. |
+
+#### Run logs and artifacts
+
+`api.github.com` serves neither. It answers the request with a `302` to a
+signed, short-lived URL on one of the two kinds of host above, and with that host
+missing from the allowlist `gh run view --log` ends in `failed to get run log: …
+Forbidden` — srt's proxy refusing the redirect, not GitHub refusing the token.
+
+The storage accounts are enumerated because a domain entry has no wildcard short
+of the leading dot, and `.blob.core.windows.net` is every Azure storage account
+there is — one made a minute ago to receive whatever is sent to it among them.
+The price is that the list can go stale: when a download is refused on a number
+that is not in `profiles.jsonc`, refresh it from the `meta` endpoint.
+
+These hosts give nothing to write to. A request to them is authorised by the
+signature in the URL, which only `api.github.com` hands out, and the ones it
+hands out for these endpoints are for reading. `gh run download` extracts an
+artifact itself; a zip fetched through `gh api` wants `unzip`, which is
+[unix](#unix).
 
 ### git
 
@@ -657,6 +683,83 @@ What it does not do is make anything there runnable: `./` in an exec entry is
 still the workspace alone, so [workspace-exec](#workspace-exec),
 [node-modules-exec](#node-modules-exec) and [rust-exec](#rust-exec) stop at its
 edge.
+
+### poetry
+
+Poetry, and the per-project virtualenvs it keeps outside the workspace, so that
+`poetry run` finds the project's tools. Select it beside [python](#python),
+which is what makes the interpreter underneath runnable:
+
+    CSB_PROFILES="unix python poetry" claude-seatbelt
+    # inside: poetry run trial -j4 tests       (Synapse)
+    #         poetry run pytest
+
+The profile opens three roots for **reading**:
+
+| | |
+| --- | --- |
+| `~/.local/pipx` | pipx, which is how `pipx install poetry` installs it: a venv per application, and `~/.local/bin/poetry` a symlink into it. Every other pipx application comes with it. |
+| `~/Library/Application Support/pypoetry` | Poetry's config directory on macOS: `config.toml`, which says where the virtualenvs are, and the official installer's own venv. |
+| `~/Library/Caches/pypoetry` | Poetry's cache directory on macOS. `virtualenvs/` holds one environment per project, with every dependency in its `site-packages`, which is what a test run imports. |
+
+and for **execution**:
+
+| | |
+| --- | --- |
+| `~/.local/pipx/venvs/poetry/bin/**`, `~/Library/Application Support/pypoetry/venv/bin/**`, Homebrew's `poetry` Cellar | Poetry itself, in each place an installer puts it. The entry point is a script whose shebang names the python beside it, so both are execs. |
+| `~/Library/Caches/pypoetry/virtualenvs/**` | What `poetry run` starts: the entry points in the project's environment — `pytest`, `trial`, `mypy`, `ruff` — and the `python` beside them, a symlink to the interpreter [python](#python) allows. |
+
+Nothing here is writable, which is what keeps the second grant narrow: the
+environment is what `poetry install` put there outside the sandbox, and nothing
+Claude wrote. Python copes with a read-only `site-packages` by not caching
+bytecode there.
+
+- **No network, and no write outside the workspace.** So `poetry install`,
+  `poetry lock` and `poetry add` are not covered: they need `pypi.org` and
+  `files.pythonhosted.org` and a writable cache. Run them outside the sandbox
+  and let Claude use the environment that is there.
+- **A native extension is built outside too.** Synapse's Rust module is compiled
+  by `poetry install` into the workspace, and has to be rebuilt the same way
+  after a change under `rust/`: the build backend downloads its own
+  dependencies first.
+- **`auth.toml` is readable.** It sits beside `config.toml` and holds the
+  credentials of a private package index when Poetry was told not to use the
+  keyring. Nothing narrower opens the config directory, and no index is in the
+  allowlist, but the credential itself can be read.
+- **Not an in-project `.venv`.** With `virtualenvs.in-project = true` the
+  environment is in the workspace, where nothing is executable by default. That
+  is `CSB_EXTRA_EXEC="./.venv/**"`, and since the workspace is writable it is
+  the same decision [node-modules-exec](#node-modules-exec) is.
+- **`POETRY_CONFIG_DIR`, `POETRY_CACHE_DIR`, `POETRY_VIRTUALENVS_PATH` and
+  `PIPX_HOME` at their defaults.** Point them elsewhere and the profile does not
+  follow; `CSB_EXTRA_READ` and `CSB_EXTRA_EXEC` do.
+
+### python
+
+Permission to run Python at all:
+
+    CSB_PROFILES="python" claude-seatbelt
+
+| | |
+| --- | --- |
+| `/opt/homebrew/Cellar/python@*/**`, and under `/usr/local` | Homebrew's. The whole keg rather than its `bin/`: `python3` there is a symlink into the framework, and the binary it lands on is a launcher that re-execs `Python.app/Contents/MacOS/Python` beside it. A virtualenv's `bin/python` is one more symlink onto the same chain, which is why [poetry](#poetry) needs this profile. |
+| `/usr/bin/python3`, the Command Line Tools and Xcode copies, and their `Python3.framework` | The developer tools' Python. `/usr/bin/python3` is an xcselect shim, as `/usr/bin/git` is, and what it re-execs is in turn a launcher for the framework's `Python.app`. |
+| `~/.pyenv`, read and exec, and Homebrew's `pyenv` Cellar | pyenv: one tree per installed version, and shims that are bash scripts dispatching to them. |
+| `/usr/bin/env`, `/bin/sh` | `#!/usr/bin/env python3`, and what `subprocess` with `shell=True` and `os.system` start. |
+
+python is an interpreter, so this is not a list of what may run: it is the
+decision that Python may run, with the filesystem and the domain allowlist as the
+boundary that remains.
+
+- **No `pip install`.** `pypi.org` is not in the allowlist and no
+  `site-packages` is writable. A venv made in the workspace works, offline, but
+  its `bin/` scripts are workspace files and so not executable; `python -m
+  <tool>` is, because the binary that starts is `python`.
+- **No `~/.pypirc`, `~/.config/pip` or `~/Library/Python`.** The first is where
+  an upload token lives. The last is `pip install --user`'s `site-packages`;
+  add it to `CSB_EXTRA_READ` if something you run imports from there.
+- **No uv, no conda.** Neither has a root here. `CSB_EXTRA_READ` and
+  `CSB_EXTRA_EXEC` take one.
 
 ### rust
 
