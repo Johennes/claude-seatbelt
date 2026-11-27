@@ -254,6 +254,105 @@
     "allowMachLookup": [],
     "requiredEnv": []
   },
+  "parent-writable": {
+    "description": "The workspace's parent folder, for reading and writing — sibling repositories, a shared checkout root.",
+    "extraDomains": [],
+    "extraRead": [
+      ".."
+    ],
+    "extraWrite": [
+      ".."
+    ],
+    "extraExec": [],
+    "allowMachLookup": [],
+    "requiredEnv": []
+  },
+  "rust": {
+    "description": "A rustup toolchain under $HOME, and the linker it needs. Select 'rust-exec' beside it to run what cargo builds.",
+    "extraDomains": [],
+    "extraRead": [
+      // CARGO_HOME at its default.
+      "~/.cargo",
+      // RUSTUP_HOME at its default.
+      "~/.rustup"
+    ],
+    "extraWrite": [],
+    "extraExec": [
+      // The rustup proxies — cargo, rustc, rustfmt, clippy-driver — each a
+      // symlink to rustup, which re-execs the same name from the toolchain
+      // rust-toolchain.toml or settings.toml selects. `cargo install` puts its
+      // binaries here too, which is why it is the whole of bin/.
+      "~/.cargo/bin/**",
+      // What the proxies dispatch to. One tree per installed channel and
+      // version.
+      "~/.rustup/toolchains/**",
+      // Homebrew's rust and rustup.
+      "/opt/homebrew/Cellar/rust/**",
+      "/opt/homebrew/Cellar/rustup/**",
+      "/usr/local/Cellar/rust/**",
+      "/usr/local/Cellar/rustup/**",
+      // The linker. rustc links through `cc`, and first runs `xcrun --sdk
+      // macosx --show-sdk-path` to find the SDK. `cc` then runs `ld` from
+      // beside itself.
+      "/usr/bin/xcrun",
+      "/Applications/Xcode.app/Contents/Developer/usr/bin/xcrun",
+      "/usr/bin/cc",
+      "/usr/bin/c++",
+      "/usr/bin/clang",
+      "/usr/bin/clang++",
+      "/Library/Developer/CommandLineTools/usr/bin/clang",
+      "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+      "/usr/bin/ld",
+      "/Library/Developer/CommandLineTools/usr/bin/ld",
+      "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+      // What a build script compiling C through the cc crate reaches for once
+      // the objects exist: `ar` for the archive, which runs `ranlib` — a
+      // symlink to libtool — itself for the symbol table.
+      "/usr/bin/ar",
+      "/usr/bin/ranlib",
+      "/Library/Developer/CommandLineTools/usr/bin/ar",
+      "/Library/Developer/CommandLineTools/usr/bin/libtool",
+      "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ar",
+      "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/libtool",
+      // What rustc runs after linking for `split-debuginfo = "packed"`, to
+      // fold the debug info into a .dSYM. `strip = true` needs nothing: the
+      // linker does that itself.
+      "/usr/bin/dsymutil",
+      "/Library/Developer/CommandLineTools/usr/bin/dsymutil",
+      "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/dsymutil"
+    ],
+    "allowMachLookup": [],
+    "requiredEnv": []
+  },
+  "rust-exec": {
+    "description": "Running what cargo built — build scripts, tests, doctests, `cargo run`. Select it beside 'rust'.",
+    "extraDomains": [],
+    "extraRead": [],
+    "extraWrite": [],
+    "extraExec": [
+      // Every build script, test binary and `cargo run` target is a file cargo
+      // wrote under target/ a moment ago, and starting it is an exec of its
+      // own. Without this, `cargo check` works on a crate whose dependency
+      // tree has no build script, and little else does.
+      //
+      // At any depth, not only the root: a workspace shares one target/ at its
+      // root, but a crate nested in the repository without being a member
+      // keeps its own.
+      //
+      // The sources it was compiled from are Claude's to write, so this is the
+      // decision that native code Claude wrote may run. What it can then reach
+      // is still the filesystem and domain policy, and nothing more.
+      "./**/target/**",
+      // Doctests. rustdoc compiles each one into a directory of its own under
+      // $TMPDIR and runs it from there. srt sets TMPDIR to /tmp/claude inside
+      // the sandbox, which is this path once resolved — a glob is not resolved
+      // through symlinks. srt takes CLAUDE_CODE_TMPDIR or CLAUDE_TMPDIR
+      // instead when either is set, and that directory is not covered here.
+      "/private/tmp/claude/**"
+    ],
+    "allowMachLookup": [],
+    "requiredEnv": []
+  },
   "workspace-exec": {
     "description": "Anything in the workspace — ./gradlew, ./scripts/build.sh, a checked-in binary.",
     "extraDomains": [],

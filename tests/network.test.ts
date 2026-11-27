@@ -9,8 +9,13 @@ import { makeDir, sandboxProbe, type SandboxResult, sandboxStart } from "./helpe
  * --fail matters: without it curl exits 0 after printing a proxy's 403 refusal,
  * because an error page is still a completed HTTP transaction. A plain http://
  * denial would then read as "reachable".
+ *
+ * --insecure matters too: the claim is whether the proxy lets the connection
+ * through, not whether the certificate is trusted. Inside the sandbox curl has
+ * only /etc/ssl/cert.pem to go by, without the system trust store behind it, so
+ * a host whose root is missing from that bundle would otherwise read as "denied".
  */
-const curlViaProxy = "curl -sS -f -o /dev/null --max-time 20";
+const curlViaProxy = "curl -sS -f -k -o /dev/null --max-time 20";
 
 /** curl told to ignore that proxy, to see whether the sandbox itself blocks egress. */
 const curlDirect = 'curl -sS -f -o /dev/null --max-time 8 --noproxy "*"';

@@ -7,6 +7,8 @@ import path from "node:path";
 
 import { SandboxManager, SandboxRuntimeConfigSchema } from "@anthropic-ai/sandbox-runtime";
 
+import { PROFILES_FILE, stripJsonComments } from "./profiles.js";
+
 // Ensure the node version before anything else as the rest of this module leans
 // on it.
 ensureNodeJsVersion(20, 11);
@@ -55,9 +57,6 @@ const DENY_READ = [
   // under any of the regions above, and System.keychain is mode 0644.
   "/Library/Keychains",
 ] as const;
-
-/** The profiles shipped with the tool, beside dist/ in an installed package. */
-const BUILT_IN_PROFILES = path.join(import.meta.dirname, "..", "profiles.jsonc");
 
 /** Read environment variables and apply default values where needed. */
 const config = {
@@ -274,6 +273,7 @@ async function main(): Promise<never> {
     allowedDomains,
     extraRead: [...config.extraRead, ...profiles.extraRead],
     extraWrite: [...config.extraWrite, ...profiles.extraWrite],
+    writeAnchors: profiles.writeAnchors,
     denyWriteOverrides: profiles.denyWriteOverrides,
     allowMachLookup: profiles.allowMachLookup,
     unsetEnv: config.unsetEnv,
@@ -345,7 +345,10 @@ async function main(): Promise<never> {
   const preview_command = config.claude;
   const preview_wrapped = await SandboxManager.wrapWithSandbox(preview_command, "/bin/bash");
   const preview_sandboxed = locateProfile(spliceExecRules(preview_wrapped, allowExec)).profile;
-  const briefing = buildBriefing(extractBriefingRules(preview_sandboxed), settings.network.allowedDomains);
+  const briefing = buildBriefing(
+    extractBriefingRules(preview_sandboxed),
+    settings.network.allowedDomains,
+  );
 
   // Construct the plain shell command to launch the binary.
   const command = quoteShellArgs([
@@ -418,8 +421,9 @@ function ensureToken(): void {
   if (config.token) return;
   note(
     "CLAUDE_CODE_OAUTH_TOKEN is not set, and the sandbox denies the macOS keychain. " +
-      "Create a token outside the sandbox with `claude setup-token`, then export it " +
-      "before running claude-seatbelt.",
+      "Create a token outside the sandbox with `claude setup-token`, then either export " +
+      "it before running claude-seatbelt, or save it to the keychain and run `csb`, " +
+      "which reads it from there.",
   );
   die("refusing to run without a token");
 }
@@ -490,6 +494,8 @@ interface ProfileAdditions {
   extraRead: string[];
   extraWrite: string[];
   extraExec: string[];
+  /** The extraWrite entries that were given as "../", which get the workspace's write denies too. */
+  writeAnchors: string[];
   denyWriteOverrides: Record<string, string[]>;
   allowMachLookup: string[];
   requiredEnv: string[];
@@ -508,6 +514,7 @@ function applyProfiles(profiles: string[]): ProfileAdditions {
     extraRead: [],
     extraWrite: [],
     extraExec: [],
+    writeAnchors: [],
     denyWriteOverrides: {},
     allowMachLookup: [],
     requiredEnv: [],
@@ -517,7 +524,7 @@ function applyProfiles(profiles: string[]): ProfileAdditions {
     return additions;
   }
 
-  const available = readProfiles(BUILT_IN_PROFILES);
+  const available = readProfiles(PROFILES_FILE);
   const missingEnv: string[] = [];
 
   for (const name of profiles) {
@@ -528,8 +535,17 @@ function applyProfiles(profiles: string[]): ProfileAdditions {
     }
 
     additions.extraDomains.push(...(profile.extraDomains ?? []));
-    additions.extraRead.push(...(profile.extraRead ?? []).map(expandHome));
-    additions.extraWrite.push(...(profile.extraWrite ?? []).map(expandHome));
+    for (const key of ["extraRead", "extraWrite"] as const) {
+      for (const entry of profile[key] ?? []) {
+        if (!isAboveWorkspaceEntry(entry)) {
+          additions[key].push(expandHome(entry));
+          continue;
+        }
+        const resolved = resolveAboveWorkspace(entry, name);
+        additions[key].push(resolved);
+        if (key === "extraWrite") additions.writeAnchors.push(resolved);
+      }
+    }
     additions.extraExec.push(...(profile.extraExec ?? []).map(expandHome));
 
     // The later profile wins on a key both name.
@@ -607,12 +623,22 @@ function readProfiles(file: string): Map<string, Profile> {
     // Paths reach srt verbatim, and srt takes absolute paths and "~" only. An
     // extraExec entry never reaches srt — it is written into the Seatbelt
     // profile here — so it may also be "./", the workspace this run was given.
+    //
+    // An extraRead or extraWrite entry may instead be "..", or start with
+    // "../": a directory above the workspace, which is made absolute in
+    // applyProfiles before srt sees it. A profile only, not CSB_EXTRA_READ or
+    // CSB_EXTRA_WRITE: whoever types those knows the absolute path already.
     for (const key of ["extraRead", "extraWrite", "extraExec"] as const) {
       const allowRelative = key === "extraExec";
       for (const entry of profile[key] ?? []) {
+        if (!allowRelative && isAboveWorkspaceEntry(entry)) {
+          continue;
+        }
         if (!isValidPathEntry(entry, allowRelative)) {
           rejections.push(
-            `${where}: '${key}' entry '${entry}' is ${validPathEntryForms(allowRelative)}`,
+            `${where}: '${key}' entry '${entry}' is ${
+              allowRelative ? validPathEntryForms(true) : "neither absolute nor under '~/' or '../'"
+            }`,
           );
         }
         const unsupported = allowRelative ? unsupportedGlob(entry) : undefined;
@@ -641,66 +667,6 @@ function readProfiles(file: string): Map<string, Profile> {
   }
 
   return profiles;
-}
-
-/** Replace line and block comments in the source string with nothing. */
-function stripJsonComments(source: string): string {
-  let result = "";
-  let inString = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-
-  for (let index = 0; index < source.length; index++) {
-    // charAt rather than indexing: it yields "" past the end instead of
-    // undefined, which keeps the comparisons below honest.
-    const char = source.charAt(index);
-    const next = source.charAt(index + 1);
-
-    if (inLineComment) {
-      if (char === "\n") {
-        inLineComment = false;
-        result += char;
-      }
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (char === "*" && next === "/") {
-        inBlockComment = false;
-        index++;
-      } else if (char === "\n") {
-        result += char;
-      }
-      continue;
-    }
-
-    if (inString) {
-      result += char;
-      if (char === "\\") {
-        // Whatever follows a backslash is literal, including a quote.
-        result += next;
-        index++;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (char === '"') {
-      inString = true;
-      result += char;
-    } else if (char === "/" && next === "/") {
-      inLineComment = true;
-      index++;
-    } else if (char === "/" && next === "*") {
-      inBlockComment = true;
-      index++;
-    } else {
-      result += char;
-    }
-  }
-
-  return result;
 }
 
 /**
@@ -747,6 +713,75 @@ function replaceDenyWrite(replacements: Record<string, string[]>, denyWrite: str
     die(`refusing to run: ${unmatched.length} denyWriteOverrides entry/entries match nothing`);
   }
   return denyWrite.flatMap((pattern) => replacements[pattern] ?? [pattern]);
+}
+
+/** Whether a profile's path entry names a directory above the workspace: ".." or "../…". */
+function isAboveWorkspaceEntry(entry: string): boolean {
+  return entry === ".." || entry.startsWith("../");
+}
+
+/**
+ * Make a profile's "../" entry absolute, or exit if the directory it lands on
+ * is not one to open.
+ *
+ * The workspace is refused when it is, or holds, a region denied for reading,
+ * and what is opened beside it is held to the same rule: from ~/project the
+ * parent is $HOME, and opening that undoes the policy as a whole.
+ */
+function resolveAboveWorkspace(entry: string, profile: string): string {
+  const resolved = path.resolve(config.workspace, entry);
+  const where = `profile '${profile}': '${entry}' is ${resolved}`;
+  if (DENY_READ.some((region) => isAtOrUnder(region, resolved))) {
+    die(`refusing to run: ${where}, which is or holds a region denied for reading`);
+  }
+  // The write denies mirrored onto it in buildSrtSettings are globs with this
+  // path in front, and srt would read these characters as part of the pattern.
+  if (/[*?[\]]/.test(resolved)) {
+    die(`refusing to run: ${where}, which has a glob character in its name`);
+  }
+  return resolved;
+}
+
+/**
+ * What srt denies for writing on its own, as patterns below a directory. srt
+ * anchors them at the working directory and nowhere else, so they are repeated
+ * here for a directory a profile opens above the workspace. Kept in step with
+ * macGetMandatoryDenyEntries in srt's macos-sandbox-utils, which does not
+ * export its list.
+ */
+const SRT_MANDATORY_DENY_WRITE = [
+  "**/.gitconfig",
+  "**/.gitmodules",
+  "**/.bashrc",
+  "**/.bash_profile",
+  "**/.zshrc",
+  "**/.zprofile",
+  "**/.profile",
+  "**/.ripgreprc",
+  "**/.mcp.json",
+  "**/.vscode",
+  "**/.idea",
+  "**/.claude/commands",
+  "**/.claude/agents",
+  "**/.git/hooks",
+  "**/.git/config",
+] as const;
+
+/**
+ * The write denies of the workspace, repeated for a directory opened above it.
+ *
+ * Every relative pattern in `denyWrite`, and every one of srt's own, is
+ * anchored at the workspace. A sibling repository opened for writing would
+ * otherwise have none of them: its .git/hooks, its .env and its node_modules
+ * are run and read by the host exactly as the workspace's are.
+ *
+ * `denyWrite` is taken after the profiles' overrides, so what 'git-writable'
+ * opens in the workspace it opens in a sibling too, and nothing more.
+ */
+function denyWriteBelow(anchor: string, denyWrite: string[]): string[] {
+  return [...denyWrite.filter((entry) => entry.startsWith("**/")), ...SRT_MANDATORY_DENY_WRITE].map(
+    (pattern) => `${anchor}/${pattern}`,
+  );
 }
 
 /** Expand a leading "~/" the way srt would, so the two agree on what a path is. */
@@ -857,6 +892,7 @@ function buildSrtSettings(opts: {
   allowedDomains: string[];
   extraRead: string[];
   extraWrite: string[];
+  writeAnchors: string[];
   denyWriteOverrides: Record<string, string[]>;
   allowMachLookup: string[];
   unsetEnv: string[];
@@ -867,11 +903,18 @@ function buildSrtSettings(opts: {
     allowedDomains,
     extraRead,
     extraWrite,
+    writeAnchors,
     denyWriteOverrides,
     allowMachLookup,
     unsetEnv,
   } = opts;
   const inHome = (...parts: string[]): string => path.join(homeDir, ...parts);
+  // Anchored at the workspace, then once more at each directory a profile
+  // opened above it.
+  const withAnchors = (denyWrite: string[]): string[] => [
+    ...denyWrite,
+    ...writeAnchors.flatMap((anchor) => denyWriteBelow(anchor, denyWrite)),
+  ];
 
   return {
     filesystem: {
@@ -947,39 +990,41 @@ function buildSrtSettings(opts: {
       // those need no entry here. srt emits its denies after every allow, and the
       // last matching rule in a Seatbelt profile wins, so extraWrite cannot
       // reopen them either.
-      denyWrite: replaceDenyWrite(denyWriteOverrides, [
-        // Git metadata, anywhere below the workspace. A hook planted here runs
-        // on the host the next time git is invoked, and history is not Claude's
-        // to rewrite behind the user's back.
-        "**/.git",
-        // The host-side settings, which grant permissions and can name hooks.
-        inHome(".claude/settings.json"),
-        // The project-side settings, at any depth in the workspace, which do the
-        // same. srt denies .mcp.json beside them for the same reason but leaves
-        // these open.
-        "**/.claude/settings.json",
-        "**/.claude/settings.local.json",
-        // The user-level memory file, loaded into every host session.
-        inHome(".claude/CLAUDE.md"),
-        // User-level skills, offered to every host session and able to carry
-        // scripts. srt already denies .claude/commands and .claude/agents.
-        inHome(".claude/skills"),
-        // Hook scripts, which the host Claude runs outside the sandbox.
-        inHome(".claude/hooks"),
-        // Plugin code, which the host Claude loads and runs the same way.
-        inHome(".claude/plugins"),
-        // Installed packages, at any depth in the workspace. `node_modules/.bin`
-        // is on PATH for every `pnpm run` typed on the host, and a package's
-        // entry point runs on the next command that imports it, so a file
-        // planted here executes outside the sandbox.
-        "**/node_modules",
-        // Environment files, which are gitignored for the same reason and read
-        // by the host toolchain. NODE_OPTIONS="--require ./evil.js" in one of
-        // them runs on the next `node` invoked outside the sandbox.
-        "**/.env",
-        "**/.env.local",
-        "**/.env.*.local",
-      ]),
+      denyWrite: withAnchors(
+        replaceDenyWrite(denyWriteOverrides, [
+          // Git metadata, anywhere below the workspace. A hook planted here runs
+          // on the host the next time git is invoked, and history is not Claude's
+          // to rewrite behind the user's back.
+          "**/.git",
+          // The host-side settings, which grant permissions and can name hooks.
+          inHome(".claude/settings.json"),
+          // The project-side settings, at any depth in the workspace, which do the
+          // same. srt denies .mcp.json beside them for the same reason but leaves
+          // these open.
+          "**/.claude/settings.json",
+          "**/.claude/settings.local.json",
+          // The user-level memory file, loaded into every host session.
+          inHome(".claude/CLAUDE.md"),
+          // User-level skills, offered to every host session and able to carry
+          // scripts. srt already denies .claude/commands and .claude/agents.
+          inHome(".claude/skills"),
+          // Hook scripts, which the host Claude runs outside the sandbox.
+          inHome(".claude/hooks"),
+          // Plugin code, which the host Claude loads and runs the same way.
+          inHome(".claude/plugins"),
+          // Installed packages, at any depth in the workspace. `node_modules/.bin`
+          // is on PATH for every `pnpm run` typed on the host, and a package's
+          // entry point runs on the next command that imports it, so a file
+          // planted here executes outside the sandbox.
+          "**/node_modules",
+          // Environment files, which are gitignored for the same reason and read
+          // by the host toolchain. NODE_OPTIONS="--require ./evil.js" in one of
+          // them runs on the next `node` invoked outside the sandbox.
+          "**/.env",
+          "**/.env.local",
+          "**/.env.*.local",
+        ]),
+      ),
     },
     network: {
       allowedDomains,
@@ -1118,7 +1163,7 @@ function buildBriefing(rules: string, allowedDomains: string[]): string {
     "If you don't understand any of these sandbox rules, ask me to clarify. Do",
     "not try to escape the sandbox. If you need to do something that is restricted",
     "and you cannot find an efficient workaround, stop and ask me what to do. If",
-    "you think you accidentally breached the sandbox, stop and tell me."
+    "you think you accidentally breached the sandbox, stop and tell me.",
   ].join("\n");
 }
 

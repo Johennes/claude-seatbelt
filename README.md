@@ -37,7 +37,13 @@ A `CLAUDE_CODE_OAUTH_TOKEN`, which is mandatory. See [Authentication](#authentic
 ## Install
 
     pnpm install          # also builds, via the prepare script
-    pnpm link --global    # puts `claude-seatbelt` on PATH
+    pnpm add -g "$PWD"    # puts `claude-seatbelt` and `csb` on PATH
+
+The second line installs the checkout globally as a link, so a `pnpm build` here
+is what `csb` runs next time. (`pnpm link --global` did this before pnpm 10; in
+pnpm 10 and later `link` only links a directory into a project.) pnpm's global
+bin directory is `~/Library/pnpm/bin`, and it has to be on `PATH` — `pnpm setup`
+adds it to your shell rc once, and `pnpm add -g` refuses to run until it is.
 
 ## Authentication
 
@@ -81,6 +87,27 @@ Two consequences worth knowing:
 
     cd /path/to/repo && claude-seatbelt [claude args...]
     CSB_WORKSPACE=/path/to/repo claude-seatbelt [claude args...]
+
+### csb, the launcher
+
+`claude-seatbelt` takes everything from the environment. `csb` is the
+day-to-day front end for it: run it anywhere in a repository and it
+
+- opens a checkbox menu of the profiles — ↑↓ move, space toggles, `a` all, `n`
+  none, enter starts, `q` quits — with a sensible set ticked and
+  `workspace-exec` left off;
+- takes the repository root as the workspace, or the current directory outside
+  one;
+- reads the tokens from the login keychain, items `claude-seatbelt-claude-token`
+  and, only when `gh` is ticked, `claude-seatbelt-gh-token`, saved with
+  `security add-generic-password -s <item> -a "$USER" -w`;
+- passes its own arguments on to Claude.
+
+`CSB_PROFILES` set in the environment skips the menu; so does having no terminal,
+which takes the default set. It is `dist/launch.js`, so a symlink into
+`~/.local/bin` works as well as `pnpm add -g`: Node resolves the entry through
+the link, and the checkout's `profiles.jsonc` and `node_modules` are found from
+there. It runs whatever was last built — `pnpm build` after a pull.
 
 ### Without installing
 
@@ -332,8 +359,8 @@ They live in one file, `profiles.jsonc` beside the package.
 | --- | ------- |
 | `description` | One line, for whoever reads the file. Ignored otherwise. |
 | `extraDomains` | Appended to `CSB_EXTRA_DOMAINS`. |
-| `extraRead` | Appended to `CSB_EXTRA_READ`. Absolute, or under `~/`. |
-| `extraWrite` | Appended to `CSB_EXTRA_WRITE`. Absolute, or under `~/`. |
+| `extraRead` | Appended to `CSB_EXTRA_READ`. Absolute, under `~/`, or `../` for a directory above the workspace. |
+| `extraWrite` | Appended to `CSB_EXTRA_WRITE`. Absolute, under `~/`, or `../` for a directory above the workspace, which also gets the workspace's write denies. See [parent-writable](#parent-writable). |
 | `extraExec` | Appended to `CSB_EXTRA_EXEC`. Absolute, under `~/`, or under `./` for the workspace. |
 | `denyWriteOverrides` | A map from a `denyWrite` entry to a replacement; an empty list drops it outright. This is sometimes required because `denyWrite` beats `allowWrite` in srt: a path this tool denies cannot be given back through `extraWrite` by anyone. A key that is not a current `denyWrite` entry is rejected. |
 | `allowMachLookup` | XPC/Mach services to open, srt's `network.allowMachLookup`. |
@@ -352,6 +379,9 @@ The shipped ones:
 | [node](#node) | Node toolchains installed under `$HOME`. |
 | [node-modules-exec](#node-modules-exec) | The workspace's own installed tools. |
 | [node-modules-writable](#node-modules-writable) | Tools that transpile into `node_modules`. |
+| [parent-writable](#parent-writable) | The workspace's parent folder, read and write. |
+| [rust](#rust) | A rustup toolchain under `$HOME`, and the linker. |
+| [rust-exec](#rust-exec) | Running what cargo built. |
 | [workspace-exec](#workspace-exec) | Anything in the workspace. |
 
 ### unix
@@ -598,6 +628,116 @@ srt cannot deny a path inside a region it has opened, so nothing narrower than t
 whole of `node_modules` is expressible and the deny has to go entirely. A fix is
 pending upstream: https://github.com/vitejs/vite/pull/23544
 
+### parent-writable
+
+Opens the folder the workspace sits in, for reading and writing — sibling
+repositories, a checkout root shared by several projects:
+
+    CSB_PROFILES="parent-writable" claude-seatbelt
+
+From `~/code/app` that is the whole of `~/code`. Nothing above it opens.
+
+The run is refused when the parent is, or holds, a region denied for reading:
+from `~/app` the parent is `$HOME`, and opening that undoes the policy as a
+whole. It is the same rule the workspace itself is held to.
+
+Every write deny is anchored at the workspace, this tool's and srt's alike, so
+the profile repeats them below the parent. A sibling repository is closed in the
+same places the workspace is:
+
+| stays denied in a sibling | why |
+| ------------------------- | --- |
+| `.git`, `.env*`, `node_modules`, `.claude/settings*.json` | This tool's `denyWrite`, after the selected profiles' overrides. |
+| `.git/hooks`, `.git/config`, `.gitmodules`, `.mcp.json`, `.vscode`, `.idea`, `.claude/commands`, `.claude/agents`, the shell startup files, `.ripgreprc` | srt's mandatory denies, which it applies to the working directory only. |
+
+[git-writable](#git-writable) and [node-modules-writable](#node-modules-writable)
+therefore reach the siblings exactly as they reach the workspace.
+
+What it does not do is make anything there runnable: `./` in an exec entry is
+still the workspace alone, so [workspace-exec](#workspace-exec),
+[node-modules-exec](#node-modules-exec) and [rust-exec](#rust-exec) stop at its
+edge.
+
+### rust
+
+A rustup toolchain, and the developer tools' linker that rustc links through:
+
+    CSB_PROFILES="rust" claude-seatbelt
+
+On its own that is `cargo fmt`, `cargo doc`, and `cargo check` or `cargo clippy`
+on a crate whose dependency tree has no build script. Anything cargo compiles and
+then has to *start* — a build script, a test binary, `cargo run` — is
+[rust-exec](#rust-exec), and in practice the two go together:
+
+    CSB_PROFILES="rust rust-exec" claude-seatbelt
+
+The profile opens two roots for **reading**:
+
+| | |
+| --- | --- |
+| `~/.cargo` | `CARGO_HOME` at its default: the rustup proxies in `bin/`, `config.toml`, the registry — index cache, `.crate` files, and the sources extracted from them, which is what a build reads — and the lock files cargo takes before looking at any of it. |
+| `~/.rustup` | `RUSTUP_HOME` at its default: `settings.toml`, which names the default toolchain, and the toolchains themselves. |
+
+and for **execution**, the toolchain plus the pieces a link needs on the way:
+
+| | |
+| --- | --- |
+| `~/.cargo/bin/**` | The rustup proxies — `cargo`, `rustc`, `rustfmt`, `clippy-driver` — each a symlink to `rustup`, which re-execs the same name from the toolchain `rust-toolchain.toml` or `settings.toml` selects. `cargo install` puts its binaries here too, so `cargo nextest` and the like run as well. |
+| `~/.rustup/toolchains/**` | What the proxies dispatch to, one tree per installed channel and version. Whole trees: `rustc` is in `bin/`, and the helpers it reaches for — `rust-lld`, `gcc-ld` — are under `lib/rustlib/<target>/bin`. |
+| Homebrew's `rust` and `rustup` Cellars | For an installation that uses no rustup under `$HOME`. The Cellar rather than `/opt/homebrew/bin`, because a glob is matched against the path the kernel resolved. |
+| `/usr/bin/xcrun`, `cc`, `c++`, `clang`, `clang++`, `ld` | The linker. rustc links through `cc`, and first runs `xcrun --sdk macosx --show-sdk-path` to find the SDK; `cc` then runs `ld` from beside itself. All of them in `/usr/bin` are xcselect shims that re-exec the copy under whichever developer tools are selected, so the Command Line Tools and Xcode copies are named too, as [git](#git) does for `/usr/bin/git`. |
+| `/usr/bin/ar`, `ranlib` and their developer-tools copies | What a build script compiling C through the `cc` crate reaches for once the objects exist: `ar` for the archive, which runs `ranlib` itself for the symbol table. |
+| `/usr/bin/dsymutil` and its developer-tools copies | What rustc runs after linking for `split-debuginfo = "packed"`. `strip = true` needs nothing extra: the linker does that itself. |
+
+rustc is a compiler, and this is not a list of what may run: a compiled program is
+a file under `target/`, and starting one is [rust-exec](#rust-exec). Allowing the
+compiler alone is the decision that Rust may be *built*; selecting rust-exec is
+the decision that what Claude built may run, with the filesystem and the domain
+allowlist as the boundary that remains.
+
+- **No network, and no write outside the workspace.** So `cargo build` only works
+  once every dependency is in `~/.cargo/registry`, downloaded and extracted,
+  which `cargo fetch` outside the sandbox does. A toolchain `rust-toolchain.toml`
+  names has to be installed already, for the same reason. Run `cargo fetch` or
+  `cargo update` outside the sandbox and let Claude use what is there.
+- **`~/.cargo` is read-only.** cargo copes with that, silently, as long as it
+  needs nothing it does not have. What it buys is that the sources the host
+  compiles next are not Claude's to rewrite, which is the same reason
+  `node_modules` is denied for writing.
+- **No `~/.cargo/credentials.toml`.** It is inside `~/.cargo` and so is readable,
+  since no narrower grant can open the registry beside it. `cargo publish` has
+  nowhere to go — `crates.io` is not in the allowlist — but the token itself is
+  readable. If one is there, consider moving it out with `CARGO_REGISTRY_TOKEN`
+  outside the sandbox and withholding that with `CSB_UNSET_ENV`.
+- **`CARGO_HOME`, `RUSTUP_HOME` and `CARGO_TARGET_DIR` at their defaults.** Point
+  them elsewhere and the profile does not follow; `CSB_EXTRA_READ` and
+  `CSB_EXTRA_EXEC` do.
+
+### rust-exec
+
+Lets what cargo compiled run, which is what `cargo build` with a build script in
+the tree, `cargo test` and `cargo run` all come down to:
+
+    CSB_PROFILES="rust rust-exec" claude-seatbelt
+
+| | |
+| --- | --- |
+| `./**/target/**` | Every build script, test binary and `cargo run` target is a file cargo wrote under `target/` a moment ago, and starting it is an exec of its own. At any depth, not only the root: a workspace shares one `target/`, but a crate nested in the repository without being a member keeps its own. |
+| `/private/tmp/claude/**` | Doctests. rustdoc compiles each one into a directory of its own under `$TMPDIR` and runs it from there, and srt sets `TMPDIR` to `/tmp/claude` inside the sandbox — `/private/tmp/claude` once resolved, which a glob is not. srt takes `CLAUDE_CODE_TMPDIR` or `CLAUDE_TMPDIR` instead when either is set, and that directory is not covered. |
+
+The sources under `target/` were compiled from are Claude's to write, so this is
+the decision that native code Claude wrote may run. It is a separate profile so
+that it is chosen rather than inherited, as [node-modules-exec](#node-modules-exec)
+is. What such a program can then reach is still the filesystem and domain policy
+and nothing more.
+
+The second entry is the wider of the two: it covers anything under the sandbox's
+temp directory, not only what rustdoc put there. To do without it, keep `target/`
+executable and point rustdoc at it instead:
+
+    CSB_PROFILES="rust" CSB_EXTRA_EXEC="./**/target/**" claude-seatbelt
+    # inside: mkdir -p target/tmp && TMPDIR=$PWD/target/tmp cargo test
+
 ### workspace-exec
 
 Opens the whole workspace for execution — `./gradlew`, `./scripts/build.sh`, a
@@ -673,7 +813,8 @@ JavaScript. The exec allowlist bounds *which programs start*; what one of them
 then does is bounded by the filesystem and domain policy alone.
 
 The same applies to a grant over a tree: [node-modules-exec](#node-modules-exec)
-covers files that arrive with a dependency update, and
+covers files that arrive with a dependency update, [rust-exec](#rust-exec) covers
+whatever cargo compiled from sources Claude can write, and
 [workspace-exec](#workspace-exec) covers anything Claude writes.
 
 ## Development
@@ -717,6 +858,7 @@ itself as the workspace, and leave their scratch file in the gitignored
 | `tests/profiles.test.ts` | what selecting `clipboard`, `gh`, `git`, `git-writable`, `node-modules-exec` or `node-modules-writable` adds, and what it still does not — each probe paired with the same one unselected, and the pairs that are meant to be combined |
 | `tests/integration/filesystem.test.ts` | that `~/.claude.json` and `~/.cache/claude` are readable and writable, which needs a Claude that has run here |
 | `tests/integration/profiles.test.ts` | what `gh` does with `~/.config/gh`, and what `node` does with a pnpm it reaches: on `PATH`, `pnpm lint` running, the formatter writing, `node_modules` still closed |
+| `tests/integration/rust.test.ts` | what `rust` and `rust-exec` do with a rustup toolchain under `$HOME`: a crate with a build script building, linking, running and testing, doctests included, `~/.cargo` still closed for writing, and the build stopping at the build script with `rust` alone |
 
 Every test sets `CSB_EXTRA_EXEC` to the toolbox its probes are built from. Without
 it a probe would report "denied" because `cat` could not start, whatever the

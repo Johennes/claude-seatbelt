@@ -11,6 +11,7 @@ import {
   sandboxProbe,
   sandboxRun,
   skipUnlessPnpmIsUnderHome,
+  testTmp,
   warnSkip,
   writeFile,
 } from "./helpers.ts";
@@ -553,5 +554,122 @@ describe("the node profile, not selected", () => {
       script: `p pnpm_resolves 'command -v pnpm'`,
     });
     assert.equal(sandbox.probe("pnpm_resolves"), "denied");
+  });
+});
+
+// A parent with the workspace and a sibling repository in it, one level below
+// the test root so that there is a grandparent to stay closed.
+const parentDir = makeDir("parent-writable");
+const parentWorkspace = makeDir("parent-writable", "workspace");
+const sibling = makeDir("parent-writable", "sibling");
+writeFile(path.join(sibling, "notes.txt"), "sibling notes\n");
+writeFile(path.join(testTmp, "above-parent.txt"), "grandparent secret\n");
+for (const dir of [".git/hooks", ".claude", ".vscode", "node_modules"]) {
+  makeDir("parent-writable", "sibling", dir);
+}
+
+const parentProbes = [
+  `p read_sibling        'cat ${sibling}/notes.txt'`,
+  `p write_sibling       'touch ${sibling}/probe.txt'`,
+  `p write_parent        'touch ${parentDir}/probe.txt'`,
+  `p read_grandparent    'cat ${testTmp}/above-parent.txt'`,
+  `p write_grandparent   'touch ${testTmp}/probe.txt'`,
+  // This tool's own denies, anchored at the workspace by srt.
+  `p write_sibling_git   'touch ${sibling}/.git/probe'`,
+  `p write_sibling_env   'touch ${sibling}/.env'`,
+  `p write_sibling_nm    'touch ${sibling}/node_modules/probe.js'`,
+  `p write_sibling_conf  'touch ${sibling}/.claude/settings.json'`,
+  `p write_parent_env    'touch ${parentDir}/.env'`,
+  // srt's mandatory ones, anchored there as well.
+  `p write_sibling_hook  'touch ${sibling}/.git/hooks/pre-commit'`,
+  `p write_sibling_gitcf 'touch ${sibling}/.git/config'`,
+  `p write_sibling_mcp   'touch ${sibling}/.mcp.json'`,
+  `p write_sibling_vsc   'touch ${sibling}/.vscode/tasks.json'`,
+].join("\n");
+
+describe("the parent-writable profile", () => {
+  let sandbox: SandboxResult;
+
+  before(() => {
+    sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: parentWorkspace,
+      env: { CSB_PROFILES: "parent-writable" },
+      script: parentProbes,
+    });
+  });
+
+  it("the sandbox ran and reported", () => {
+    assert.equal(sandbox.status, 0);
+  });
+
+  it("a sibling of the workspace is readable", () => {
+    assert.equal(sandbox.probe("read_sibling"), "allowed");
+  });
+
+  it("a sibling of the workspace is writable", () => {
+    assert.equal(sandbox.probe("write_sibling"), "allowed");
+  });
+
+  it("the parent itself is writable", () => {
+    assert.equal(sandbox.probe("write_parent"), "allowed");
+  });
+
+  it("the parent's parent stays closed", () => {
+    assert.equal(sandbox.probe("read_grandparent"), "denied");
+    assert.equal(sandbox.probe("write_grandparent"), "denied");
+  });
+
+  // The denies are anchored at the workspace, so each of these would be open
+  // in a sibling if the profile did no more than add the parent to allowWrite.
+  for (const [probe, what] of [
+    ["write_sibling_git", "git metadata"],
+    ["write_sibling_env", "an environment file"],
+    ["write_sibling_nm", "node_modules"],
+    ["write_sibling_conf", "the project settings"],
+    ["write_sibling_hook", "a git hook"],
+    ["write_sibling_gitcf", "the git config"],
+    ["write_sibling_mcp", ".mcp.json"],
+    ["write_sibling_vsc", ".vscode"],
+  ] as const) {
+    it(`${what} in a sibling is not writable`, () => {
+      assert.equal(sandbox.probe(probe), "denied");
+    });
+  }
+
+  it("an environment file in the parent itself is not writable", () => {
+    assert.equal(sandbox.probe("write_parent_env"), "denied");
+  });
+});
+
+describe("the parent-writable profile, not selected", () => {
+  it("a sibling is neither readable nor writable", () => {
+    const sandbox = sandboxProbe({ extraDomains: "", cwd: parentWorkspace, script: parentProbes });
+    assert.equal(sandbox.probe("read_sibling"), "denied");
+    assert.equal(sandbox.probe("write_sibling"), "denied");
+  });
+});
+
+// The overrides are applied before the denies are repeated for the parent, so
+// a sibling opens exactly as far as the workspace does.
+describe("the parent-writable and git-writable profiles together", () => {
+  let sandbox: SandboxResult;
+
+  before(() => {
+    sandbox = sandboxProbe({
+      extraDomains: "",
+      cwd: parentWorkspace,
+      env: { CSB_PROFILES: "parent-writable git-writable" },
+      script: parentProbes,
+    });
+  });
+
+  it("a sibling's git metadata becomes writable", () => {
+    assert.equal(sandbox.probe("write_sibling_git"), "allowed");
+  });
+
+  it("a sibling's hooks and git config do not", () => {
+    assert.equal(sandbox.probe("write_sibling_hook"), "denied");
+    assert.equal(sandbox.probe("write_sibling_gitcf"), "denied");
   });
 });

@@ -5,7 +5,8 @@
   "description": "Run claude on the host under Anthropic's sandbox-runtime",
   "type": "module",
   "bin": {
-    "claude-seatbelt": "dist/claude-seatbelt.js"
+    "claude-seatbelt": "dist/claude-seatbelt.js",
+    "csb": "dist/launch.js"
   },
   "files": [
     "dist",
@@ -15,7 +16,7 @@
     "node": ">=20.11"
   },
   "scripts": {
-    "build": "tsc && chmod +x dist/claude-seatbelt.js",
+    "build": "tsc && chmod +x dist/claude-seatbelt.js dist/launch.js",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "lint": "oxlint --deny-warnings src tests",
     "lint:fix": "oxlint --deny-warnings --fix src tests",
